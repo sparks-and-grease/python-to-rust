@@ -52,20 +52,25 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 def _spawn(
     cmd: list[str], *, timeout: float, capture_output: bool = True, **kwargs
 ) -> subprocess.CompletedProcess:
-    """subprocess.run, except a timeout kills the whole process tree, not just the child."""
-    proc = subprocess.Popen(
+    """subprocess.run, except any exception kills the whole process tree, not just the child."""
+    with subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=os.name != "nt",
         **kwargs,
-    )
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        _kill_tree(proc)
-        exc.stdout, exc.stderr = proc.communicate()
-        raise
+    ) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            _kill_tree(proc)
+            exc.stdout, exc.stderr = proc.communicate()
+            raise
+        except BaseException:
+            _kill_tree(proc)
+            # Popen.__exit__ waits at most 0.25 s after KeyboardInterrupt; reap explicitly.
+            proc.wait()
+            raise
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 

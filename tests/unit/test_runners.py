@@ -1,8 +1,10 @@
 import contextlib
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -145,6 +147,54 @@ def test_runners_strip_every_key_of_a_non_default_catalog(tmp_path, monkeypatch)
     for child in envs:
         assert [v for v in FIXTURE_KEY_VARS if v in child] == []
         assert child["KEEP_ME"] == "yes"
+
+
+@pytest.mark.posix_only
+def test_spawn_interrupt_kills_process_tree(tmp_path, monkeypatch):
+    pidfile = tmp_path / "grandchild.pid"
+    child = (
+        "import os, pathlib, subprocess, sys, time\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "pathlib.Path(sys.argv[1] + '.tmp').write_text(str(p.pid))\n"
+        "os.replace(sys.argv[1] + '.tmp', sys.argv[1])\n"
+        "time.sleep(60)\n"
+    )
+    real_communicate = subprocess.Popen.communicate
+    interrupt = KeyboardInterrupt()
+    spawned = []
+
+    def communicate(self, input=None, timeout=None):
+        if timeout is None:
+            return real_communicate(self, input=input, timeout=timeout)
+        spawned.append(self)
+        deadline = time.monotonic() + 10
+        while not pidfile.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        raise interrupt
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", communicate)
+    try:
+        with pytest.raises(KeyboardInterrupt) as caught:
+            runners._spawn([sys.executable, "-c", child, str(pidfile)], timeout=60)
+        assert caught.value is interrupt
+        assert pidfile.exists(), "grandchild did not start"
+        proc = spawned[0]
+        assert proc.returncode is not None, "child is still running or was not reaped"
+
+        # The grandchild is reaped asynchronously after it is killed.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                break
+            assert time.monotonic() < deadline, "process group is still alive"
+            time.sleep(0.01)
+    finally:
+        for proc in spawned:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
 
 
 def test_run_process_timeout_does_not_wait_for_grandchildren(tmp_path):
