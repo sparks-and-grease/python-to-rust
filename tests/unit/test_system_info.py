@@ -43,6 +43,7 @@ def test_retrieve_system_info_returns_os_cpu_and_rustc_version(
         "version": expected,
     }
 
+
 @pytest.mark.parametrize(
     ("output", "expected"),
     [
