@@ -52,7 +52,7 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 def _spawn(
     cmd: list[str], *, timeout: float, capture_output: bool = True, **kwargs
 ) -> subprocess.CompletedProcess:
-    """subprocess.run, except a timeout kills the whole process tree, not just the child."""
+    """subprocess.run, except any exception kills the whole process tree, not just the child."""
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -62,9 +62,12 @@ def _spawn(
     )
     try:
         out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
+    except BaseException as exc:
         _kill_tree(proc)
-        exc.stdout, exc.stderr = proc.communicate()
+        if isinstance(exc, subprocess.TimeoutExpired):
+            exc.stdout, exc.stderr = proc.communicate()
+        else:
+            proc.wait()
         raise
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
