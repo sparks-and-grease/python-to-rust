@@ -195,9 +195,6 @@ def test_spawn_interrupt_kills_process_tree(tmp_path, monkeypatch):
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
-            for pipe in (proc.stdout, proc.stderr):
-                if pipe is not None:
-                    pipe.close()
 
 
 def test_run_process_timeout_does_not_wait_for_grandchildren(tmp_path):
