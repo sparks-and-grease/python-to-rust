@@ -42,3 +42,25 @@ def test_retrieve_system_info_returns_os_cpu_and_rustc_version(
         "path": "" if rustc == "missing" else compiler,
         "version": expected,
     }
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        ("8", 8),
+        ("8\n8\n", 16),
+        ("", 0),
+    ],
+)
+def test_windows_physical_cores_sum_across_processors(monkeypatch, output, expected):
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+
+    def fake_check_output(cmd, **kwargs):
+        command = cmd if isinstance(cmd, str) else " ".join(cmd)
+        if "Win32_Processor).NumberOfCores" in command:
+            return output
+        return ""
+
+    monkeypatch.setattr(subprocess, "check_output", fake_check_output)
+
+    assert retrieve_system_info()["cpu"]["cores_physical"] == expected
