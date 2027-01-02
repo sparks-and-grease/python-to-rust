@@ -1,13 +1,13 @@
 # ============================================================================
 # porter.py — port Python to Rust: build the prompt, ask the model, clean the reply
-# Depends on: models, results, runtime, toolchain.
+# Depends on: llm, results, runtime, toolchain.
 # ============================================================================
 
 import re
 from pathlib import Path
 from typing import Any
 
-from .models import ModelSpec, RegisteredModel
+from .llm import ChatModel, Completion, ModelError, ModelTimeout, Prompt
 from .results import PortResult
 from .runtime import Runtime
 from .toolchain import SOURCE_EXTENSION, Toolchain
@@ -34,11 +34,20 @@ def port(runtime: Runtime, model_id: str, python_code: str) -> PortResult:
             detail=f"Model {model_id!r} is not available. Available: {runtime.model_ids}",
         )
     try:
-        reply, finish_reason = _ask_model(runtime, model, python_code)
+        completion = model.complete(
+            Prompt(
+                SYSTEM_PROMPT,
+                user_prompt_for(python_code, runtime.system_info, runtime.toolchain),
+            )
+        )
+    except ModelError as exc:
+        status = "timeout" if isinstance(exc, ModelTimeout) else "error"
+        return PortResult(status=status, code="", detail=str(exc))
     except Exception as exc:  # noqa: BLE001 - port() must never raise; any failure becomes a PortResult
-        status = "timeout" if _is_timeout(exc) else "error"
-        return PortResult(status=status, code="", detail=f"{type(exc).__name__}: {exc}")
-    return _interpret_reply(model.spec, reply, finish_reason)
+        return PortResult(
+            status="error", code="", detail=f"{type(exc).__name__}: {exc}"
+        )
+    return _interpret_reply(model, completion)
 
 
 def messages_for(
@@ -68,39 +77,24 @@ def user_prompt_for(python_code: str, system_info: Any, toolchain: Toolchain) ->
     )
 
 
-def _ask_model(
-    runtime: Runtime, model: RegisteredModel, python_code: str
-) -> tuple[str | None, str | None]:
-    """Call the model once. Returns (reply text, finish_reason). May raise."""
-    response = model.client.chat.completions.create(
-        model=model.spec.id,
-        messages=messages_for(python_code, runtime.system_info, runtime.toolchain),
-        **model.spec.request_options(),
-    )
-    choice = response.choices[0]
-    return choice.message.content, choice.finish_reason
-
-
-def _interpret_reply(
-    spec: ModelSpec, reply: str | None, finish_reason: str | None
-) -> PortResult:
+def _interpret_reply(model: ChatModel, completion: Completion) -> PortResult:
     """Turn a model reply into a PortResult: truncated, empty, or usable code."""
-    if finish_reason == "length":
+    if completion.finish == "length":
         return PortResult(
             status="truncated",
             code="",
-            detail=f"{spec.id} hit the {spec.max_tokens}-token limit before finishing.",
-            finish_reason=finish_reason,
+            detail=f"{model.id} hit the {model.max_tokens}-token limit before finishing.",
+            finish_reason=completion.raw_finish,
         )
-    code = _strip_fences(reply) if reply else ""
+    code = _strip_fences(completion.text) if completion.text else ""
     if not code:
         return PortResult(
             status="error",
             code="",
-            detail=f"{spec.id} returned no code.",
-            finish_reason=finish_reason,
+            detail=f"{model.id} returned no code.",
+            finish_reason=completion.raw_finish,
         )
-    return PortResult(status="ok", code=code, finish_reason=finish_reason)
+    return PortResult(status="ok", code=code, finish_reason=completion.raw_finish)
 
 
 _FENCE = re.compile(r"```[^\n]*(?:\n|$)(.*?)(?:```|\Z)", re.DOTALL)
@@ -110,10 +104,3 @@ def _strip_fences(text: str) -> str:
     """Return the first markdown code block's contents, or the text if it has none."""
     match = _FENCE.search(text)
     return (match.group(1) if match else text).strip()
-
-
-def _is_timeout(exc: BaseException) -> bool:
-    """True for builtin and SDK timeout errors (any class with Timeout in its name)."""
-    return isinstance(exc, TimeoutError) or any(
-        "Timeout" in cls.__name__ for cls in type(exc).__mro__
-    )

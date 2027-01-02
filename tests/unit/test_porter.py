@@ -1,43 +1,55 @@
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
-from helpers import build, client, runtime_with
+from helpers import FakeChatModel, build, client, runtime_with
 
-from python_to_rust.models import ModelSpec
+from python_to_rust.llm import Completion, ModelError, ModelTimeout
 from python_to_rust.porter import _interpret_reply, messages_for, port, user_prompt_for
 from python_to_rust.results import PortResult
 from python_to_rust.toolchain import Toolchain
 
 
-def test_port_ok_strips_fence_and_sends_expected_kwargs():
-    c = client(content="```rust\nfn main() {}\n```")
-    spec = ModelSpec(
-        id="m", provider="p", reasoning_effort="high", timeout_s=7.5, max_tokens=99
-    )
-    res = port(runtime_with(c, spec), "m", "print(1)")
+def test_port_ok_strips_fence_and_sends_prompt():
+    m = FakeChatModel(content="```rust\nfn main() {}\n```")
+    res = port(runtime_with(m), "fake-model", "print(1)")
     assert res == PortResult(status="ok", code="fn main() {}", finish_reason="stop")
+    (prompt,) = m.prompts
+    assert prompt.system.startswith("You are an assistant")
+    assert prompt.user.count("print(1)") == 1
+
+
+def test_fake_alpha_sends_reasoning_effort_and_completion_token_limit(
+    tmp_path, monkeypatch
+):
+    c = client()
+    import openai
+
+    monkeypatch.setattr(openai, "OpenAI", lambda **kw: c)
+    rt = build(tmp_path, monkeypatch, alpha="k")
+    assert port(rt, "fake-alpha", "x = 1").status == "ok"
     (call,) = c.calls
-    assert call["model"] == "m"
-    assert call["timeout"] == 7.5
-    assert call["max_tokens"] == 99
     assert call["reasoning_effort"] == "high"
-    assert call["messages"][-1]["content"].count("print(1)") == 1
+    assert call["max_completion_tokens"] == 8192
+    assert "max_tokens" not in call
+    assert call["timeout"] == 120.0
 
 
-def test_port_omits_reasoning_effort_when_none():
+def test_fake_models_without_options_send_max_tokens_and_no_reasoning(
+    tmp_path, monkeypatch
+):
     c = client()
-    port(runtime_with(c), "m", "x = 1")
-    assert "reasoning_effort" not in c.calls[0]
-    assert c.calls[0]["timeout"] == 120.0
-    assert c.calls[0]["max_tokens"] == 8192
+    import openai
 
-
-def test_gpt_oss_never_sent_reasoning_effort(tmp_path, monkeypatch):
-    c = client()
-    rt = build(tmp_path, monkeypatch, openai=None, grok=None, groq=c)
-    port(rt, "openai/gpt-oss-120b", "x = 1")
-    assert "reasoning_effort" not in c.calls[0]
+    monkeypatch.setattr(openai, "OpenAI", lambda **kw: c)
+    rt = build(tmp_path, monkeypatch, beta="k", gamma="k")
+    for model_id in ("fake-beta", "fake-gamma"):
+        c.calls.clear()
+        port(rt, model_id, "x = 1")
+        (call,) = c.calls
+        assert "reasoning_effort" not in call
+        assert call["timeout"] == 120.0
+        assert call["max_tokens"] == 8192
+        assert "max_completion_tokens" not in call
 
 
 @pytest.mark.parametrize(
@@ -54,13 +66,15 @@ def test_gpt_oss_never_sent_reasoning_effort(tmp_path, monkeypatch):
     ],
 )
 def test_port_fence_stripping(raw, expected):
-    res = port(runtime_with(client(content=raw)), "m", "x")
+    res = port(runtime_with(FakeChatModel(content=raw)), "fake-model", "x")
     assert (res.status, res.code) == ("ok", expected)
 
 
 def test_port_truncated_on_length_even_with_partial_content():
     res = port(
-        runtime_with(client(content="fn main() {", finish_reason="length")), "m", "x"
+        runtime_with(FakeChatModel(content="fn main() {", finish_reason="length")),
+        "fake-model",
+        "x",
     )
     assert res.status == "truncated"
     assert res.code == ""
@@ -72,7 +86,11 @@ def test_port_truncated_on_length_even_with_partial_content():
     "content", [None, "", "   \n", "```rust\n```", "```", "```rust\n  \n```"]
 )
 def test_port_error_on_empty_content(content):
-    res = port(runtime_with(client(content=content, finish_reason="stop")), "m", "x")
+    res = port(
+        runtime_with(FakeChatModel(content=content, finish_reason="stop")),
+        "fake-model",
+        "x",
+    )
     assert res.status == "error"
     assert res.code == ""
     assert res.finish_reason == "stop"
@@ -80,82 +98,63 @@ def test_port_error_on_empty_content(content):
 
 
 def test_empty_reply_that_finished_normally_is_an_error_not_truncated():
-    spec = ModelSpec(id="m", provider="p")
-    res = _interpret_reply(spec, "", "stop")
+    res = _interpret_reply(
+        FakeChatModel(), Completion(text="", finish="stop", raw_finish="stop")
+    )
     assert res.status == "error"
+
+
+def test_unmapped_finish_reason_is_reported_as_received():
+    res = port(
+        runtime_with(
+            FakeChatModel(content="fn main() {}", finish_reason="content_filter")
+        ),
+        "fake-model",
+        "x",
+    )
+    assert (res.status, res.finish_reason) == ("ok", "content_filter")
 
 
 def test_port_truncated_when_reasoning_model_returns_none_content_at_length():
-    res = port(runtime_with(client(content=None, finish_reason="length")), "m", "x")
+    res = port(
+        runtime_with(FakeChatModel(content=None, finish_reason="length")),
+        "fake-model",
+        "x",
+    )
     assert (res.status, res.finish_reason) == ("truncated", "length")
 
 
-class APITimeoutError(Exception):  # stands in for openai.APITimeoutError
-    pass
-
-
-class ReadTimeout(OSError):
-    pass
-
-
-@pytest.mark.parametrize(
-    "exc",
-    [TimeoutError("slow"), APITimeoutError("Request timed out."), ReadTimeout("r")],
-)
-def test_port_timeout(exc):
-
-    res = port(runtime_with(client(raises=exc)), "m", "x")
+def test_port_timeout():
+    exc = ModelTimeout("APITimeoutError: Request timed out.")
+    res = port(runtime_with(FakeChatModel(raises=exc)), "fake-model", "x")
     assert res.status == "timeout"
     assert res.code == ""
-    assert type(exc).__name__ in res.detail
+    assert res.detail == "APITimeoutError: Request timed out."
 
 
-def test_port_timeout_detected_through_subclass_mro():
-    class Wrapped(APITimeoutError):
-        pass
-
-    assert port(runtime_with(client(raises=Wrapped("x"))), "m", "p").status == "timeout"
-
-
-@pytest.mark.parametrize("exc", [RuntimeError("503"), ValueError("bad"), KeyError("k")])
-def test_port_api_error(exc):
-    res = port(runtime_with(client(raises=exc)), "m", "x")
+def test_port_model_error():
+    res = port(
+        runtime_with(FakeChatModel(raises=ModelError("RuntimeError: 503"))),
+        "fake-model",
+        "x",
+    )
     assert res.status == "error"
     assert res.code == ""
-    assert type(exc).__name__ in res.detail
+    assert res.detail == "RuntimeError: 503"
+
+
+def test_port_unexpected_exception_is_error():
+    res = port(runtime_with(FakeChatModel(raises=ValueError("bad"))), "fake-model", "x")
+    assert res.status == "error"
+    assert res.detail == "ValueError: bad"
 
 
 def test_port_unknown_model_is_error_and_makes_no_call():
-    c = client()
-    res = port(runtime_with(c), "nope", "x")
+    m = FakeChatModel()
+    res = port(runtime_with(m), "nope", "x")
     assert res.status == "error"
     assert "nope" in res.detail
-    assert c.calls == []
-
-
-def test_port_malformed_response_is_error():
-    c = client()
-    c.chat.completions.create = lambda **kw: SimpleNamespace(choices=[])
-    assert port(runtime_with(c), "m", "x").status == "error"
-
-
-@pytest.mark.parametrize(
-    ("model_id", "sent", "not_sent"),
-    [
-        ("gpt-6.1-sol", "max_completion_tokens", "max_tokens"),
-        ("grok-4", "max_tokens", "max_completion_tokens"),
-        ("openai/gpt-oss-120b", "max_tokens", "max_completion_tokens"),
-    ],
-)
-def test_port_sends_each_models_token_limit_parameter(
-    model_id, sent, not_sent, tmp_path, monkeypatch
-):
-    c = client()
-    rt = build(tmp_path, monkeypatch, openai=c, grok=c, groq=c)
-    assert port(rt, model_id, "x = 1").status == "ok"
-    (call,) = c.calls
-    assert call[sent] == 8192
-    assert not_sent not in call
+    assert m.prompts == []
 
 
 # --- prompts -----------------------------------------------------------------

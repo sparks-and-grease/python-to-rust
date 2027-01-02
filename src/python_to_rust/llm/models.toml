@@ -1,0 +1,48 @@
+# Providers and models. Retiring or adding a model, or adding a provider that
+# speaks a supported protocol, is an edit to this file only.
+# key_env names an environment variable; never put a key value here.
+
+[providers.openai]
+protocol = "openai_chat"
+key_env = "OPENAI_API_KEY"
+
+[providers.grok]
+protocol = "openai_chat"
+key_env = "GROK_API_KEY"
+base_url = "https://api.x.ai/v1"
+
+[providers.groq]
+protocol = "openai_chat"
+key_env = "GROQ_API_KEY"
+base_url = "https://api.groq.com/openai/v1"
+
+[providers.google]
+protocol = "openai_chat"
+key_env = "GEMINI_API_KEY"
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+
+[providers.openrouter]
+protocol = "openai_chat"
+key_env = "OPENROUTER_API_KEY"
+base_url = "https://openrouter.ai/api/v1"
+
+[[models]]
+id = "gpt-6.1-sol"
+provider = "openai"
+options = { reasoning_effort = "high", max_tokens_param = "max_completion_tokens" }
+
+[[models]]
+id = "grok-4"
+provider = "grok"
+
+[[models]]
+id = "openai/gpt-oss-120b"
+provider = "groq"
+
+[[models]]
+id = "gemini-4-hydrogen"
+provider = "google"
+
+[[models]]
+id = "qwen/qwen3-coder-30b-a3b-instruct"
+provider = "openrouter"

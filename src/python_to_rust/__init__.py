@@ -16,9 +16,11 @@ def main() -> None:
     ui = build_ui(
         load_problems(),
         runtime.model_ids,
-        run_python,
+        partial(run_python, key_vars=runtime.key_vars),
         partial(port, runtime),
-        partial(compile_and_run, toolchain=runtime.toolchain),
+        partial(
+            compile_and_run, toolchain=runtime.toolchain, key_vars=runtime.key_vars
+        ),
     )
 
     ui.launch(css=CSS, theme=gr.themes.Monochrome(), inbrowser=True, show_error=True)

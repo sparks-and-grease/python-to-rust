@@ -121,10 +121,13 @@ def _cpu_block():
     if sysname == "Darwin":
         cores_physical = int(_run(["sysctl", "-n", "hw.physicalcpu"]) or "0")
     elif sysname == "Windows":
-        cores_physical = int(
-            _run('powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).NumberOfCores"')
-            or "0"
-        )
+        cores = _run([
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            "(Get-CimInstance Win32_Processor).NumberOfCores",
+        ])
+        cores_physical = sum(int(n) for n in cores.split())
     elif sysname == "Linux":
         # This is a quick approximation; fine for our use (parallel -j suggestions)
         # Count unique "core id" per physical id

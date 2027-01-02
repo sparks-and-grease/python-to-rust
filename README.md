@@ -13,6 +13,8 @@ orjson 3.13.0, through gradio ([OSV PYSEC-2026-4403](https://osv.dev/vulnerabili
   - `OPENAI_API_KEY` for `gpt-6.1-sol`
   - `GROK_API_KEY` for `grok-4`
   - `GROQ_API_KEY` for `openai/gpt-oss-120b`
+  - `GEMINI_API_KEY` for `gemini-4-hydrogen`
+  - `OPENROUTER_API_KEY` for `qwen/qwen3-coder-30b-a3b-instruct`
 
 Only models whose key is set appear in the dropdown.
 

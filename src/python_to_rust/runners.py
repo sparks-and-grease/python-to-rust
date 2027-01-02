@@ -1,6 +1,6 @@
 # ============================================================================
 # runners.py — compile and run Rust, or run Python, each in its own subprocess
-# Depends on: build_openai_api_client, results, toolchain.
+# Depends on: llm.catalog, results, toolchain.
 # ============================================================================
 
 import contextlib
@@ -10,21 +10,29 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Literal
 
-from .build_openai_api_client import API_KEY_ENV_VARS
+from .llm.catalog import key_env_vars
 from .results import RunResult
 from .toolchain import SOURCE_EXTENSION, Toolchain
 
 PYTHON_RUN_TIMEOUT_S = 300.0  # slow laptops: the Python baseline can take minutes
 
 
-def _child_env() -> dict[str, str]:
+@cache
+def _default_key_vars() -> tuple[str, ...]:
+    """Key variables of the shipped catalog, read once, for callers that pass none."""
+    return key_env_vars()
+
+
+def _child_env(key_vars: Collection[str]) -> dict[str, str]:
     """Parent env minus API keys; generated code never sees credentials."""
     env = os.environ.copy()
-    for var in API_KEY_ENV_VARS:
+    for var in key_vars:
         env.pop(var, None)
     return env
 
@@ -67,8 +75,11 @@ def compile_and_run(
     timeout_s: float = 30.0,
     *,
     compile_timeout_s: float | None = None,
+    key_vars: Collection[str] | None = None,
 ) -> RunResult:
     """Compile then run Rust code. elapsed_s is run time; compile time is separate."""
+    if key_vars is None:
+        key_vars = _default_key_vars()
     if compile_timeout_s is None:
         compile_timeout_s = timeout_s
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -82,6 +93,7 @@ def compile_and_run(
             timeout_s=compile_timeout_s,
             cwd=workdir,
             doing="compiling",
+            key_vars=key_vars,
         )
         if not compiled.succeeded:
             return compiled.to_run_result(
@@ -89,13 +101,24 @@ def compile_and_run(
             )
 
         ran = _run_process(
-            toolchain.run_cmd(binary), timeout_s=timeout_s, cwd=workdir, doing="running"
+            toolchain.run_cmd(binary),
+            timeout_s=timeout_s,
+            cwd=workdir,
+            doing="running",
+            key_vars=key_vars,
         )
         return ran.to_run_result("run", compile_elapsed_s=compiled.elapsed_s)
 
 
-def run_python(code: str, timeout_s: float = PYTHON_RUN_TIMEOUT_S) -> RunResult:
+def run_python(
+    code: str,
+    timeout_s: float = PYTHON_RUN_TIMEOUT_S,
+    *,
+    key_vars: Collection[str] | None = None,
+) -> RunResult:
     """Run Python code in a fresh interpreter, in a throwaway directory."""
+    if key_vars is None:
+        key_vars = _default_key_vars()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         script = Path(tmp) / "main.py"
         script.write_text(code, encoding="utf-8")
@@ -104,6 +127,7 @@ def run_python(code: str, timeout_s: float = PYTHON_RUN_TIMEOUT_S) -> RunResult:
             timeout_s=timeout_s,
             cwd=Path(tmp),
             doing="running",
+            key_vars=key_vars,
         )
     return ran.to_run_result("run", compile_elapsed_s=None)
 
@@ -138,7 +162,12 @@ class _ProcessOutcome:
 
 
 def _run_process(
-    cmd: list[str], *, timeout_s: float, cwd: Path | None, doing: str
+    cmd: list[str],
+    *,
+    timeout_s: float,
+    cwd: Path | None,
+    doing: str,
+    key_vars: Collection[str] | None = None,
 ) -> _ProcessOutcome:
     """Run cmd, decode its output as UTF-8, and time it. Never raises."""
     started = time.perf_counter()
@@ -150,7 +179,7 @@ def _run_process(
             errors="replace",
             timeout=timeout_s,
             cwd=cwd,
-            env=_child_env(),
+            env=_child_env(_default_key_vars() if key_vars is None else key_vars),
         )
     except subprocess.TimeoutExpired as exc:
         message = f"\nTimed out after {exc.timeout}s while {doing}."

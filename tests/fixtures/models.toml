@@ -1,0 +1,33 @@
+# Test catalog: fake providers and model ids only.
+
+[providers.alpha]
+protocol = "openai_chat"
+key_env = "ALPHA_API_KEY"
+
+[providers.beta]
+protocol = "openai_chat"
+key_env = "BETA_API_KEY"
+base_url = "https://beta.example/v1"
+
+[providers.gamma]
+protocol = "openai_chat"
+key_env = "GAMMA_API_KEY"
+base_url = "https://gamma.example/v1"
+
+# A provider with no models: its key must still be stripped from child processes.
+[providers.retired]
+protocol = "openai_chat"
+key_env = "RETIRED_API_KEY"
+
+[[models]]
+id = "fake-alpha"
+provider = "alpha"
+options = { reasoning_effort = "high", max_tokens_param = "max_completion_tokens" }
+
+[[models]]
+id = "fake-beta"
+provider = "beta"
+
+[[models]]
+id = "fake-gamma"
+provider = "gamma"

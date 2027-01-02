@@ -11,7 +11,7 @@ def test_main_binds_runtime_and_launches(monkeypatch):
 
     import python_to_rust
     from python_to_rust import build_ui as build_ui_module
-    from python_to_rust import models as models_module
+    from python_to_rust import llm as llm_module
     from python_to_rust import runtime as runtime_module
     from python_to_rust import toolchain as toolchain_module
     from python_to_rust.problems import load_problems
@@ -22,23 +22,21 @@ def test_main_binds_runtime_and_launches(monkeypatch):
     runtime = runtime_module.Runtime(
         toolchain=toolchain,
         system_info="info",
-        models=models_module.ModelRegistry(
-            {
-                m: models_module.RegisteredModel(models_module.ModelSpec(m, "p"), None)
-                for m in ("m1", "m2")
-            }
-        ),
+        models=llm_module.ModelRegistry({m: None for m in ("m1", "m2")}),
+        key_vars=("FAKE_API_KEY",),
     )
 
     ui = MagicMock()
     fake_build_ui = MagicMock(return_value=ui)
     fake_port = MagicMock(return_value="ported")
     fake_compile = MagicMock(return_value="compiled")
+    fake_run = MagicMock(return_value="ran")
     fake_build_runtime = MagicMock(return_value=runtime)
 
     monkeypatch.setattr(runtime_module, "build_runtime", fake_build_runtime)
     monkeypatch.setattr(porter, "port", fake_port)
     monkeypatch.setattr(runners, "compile_and_run", fake_compile)
+    monkeypatch.setattr(runners, "run_python", fake_run)
     monkeypatch.setattr(build_ui_module, "build_ui", fake_build_ui)
 
     python_to_rust.main()
@@ -51,13 +49,16 @@ def test_main_binds_runtime_and_launches(monkeypatch):
     assert kwargs == {}
     assert problem == load_problems()
     assert model_ids == ["m1", "m2"]
-    assert run_python is runners.run_python
+    assert run_python("code") == "ran"
+    fake_run.assert_called_once_with("code", key_vars=("FAKE_API_KEY",))
     assert bound_port("m2", "code") == "ported"
 
     fake_port.assert_called_once_with(runtime, "m2", "code")
     assert bound_compile("code") == "compiled"
 
-    fake_compile.assert_called_once_with("code", toolchain=toolchain)
+    fake_compile.assert_called_once_with(
+        "code", toolchain=toolchain, key_vars=("FAKE_API_KEY",)
+    )
     (launch_args, launch_kwargs) = ui.launch.call_args
     assert launch_args == ()
     assert launch_kwargs["css"] == CSS

@@ -1,13 +1,14 @@
 # ============================================================================
 # runtime.py — startup: gather everything the app needs, once
-# Depends on: models, toolchain.
+# Depends on: llm, toolchain.
 # ============================================================================
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
-from .models import DEFAULT_SPECS, ModelRegistry, ModelSpec, load_model_registry
+from .llm import DEFAULT_CATALOG, ModelRegistry, key_env_vars, load_models
 from .toolchain import Toolchain, resolve_toolchain
 
 
@@ -18,6 +19,7 @@ class Runtime:
     toolchain: Toolchain
     system_info: Any
     models: ModelRegistry
+    key_vars: tuple[str, ...]  # API key variables of the loaded catalog
 
     @property
     def model_ids(self) -> list[str]:
@@ -26,10 +28,9 @@ class Runtime:
 
 def build_runtime(
     *,
-    client_factories: Mapping[str, Callable[[], Any]] | None = None,
+    catalog: Path = DEFAULT_CATALOG,
     system_info_fn: Callable[[], Any] | None = None,
     rust_info_fn: Callable[[], Mapping[str, Any] | None] | None = None,
-    specs: tuple[ModelSpec, ...] = DEFAULT_SPECS,
     platform: str | None = None,
     load_env: bool = True,
 ) -> Runtime:
@@ -37,9 +38,7 @@ def build_runtime(
 
     The keyword arguments let tests replace each outside dependency.
     """
-    models = load_model_registry(
-        client_factories=client_factories, specs=specs, load_env=load_env
-    )
+    models = load_models(catalog, load_env=load_env)
     if system_info_fn is None or rust_info_fn is None:
         from .system_info import retrieve_system_info, rust_toolchain_info
 
@@ -50,4 +49,5 @@ def build_runtime(
         toolchain=resolve_toolchain(rust_info_fn(), platform=platform),
         system_info=system_info_fn(),
         models=models,
+        key_vars=key_env_vars(catalog),
     )

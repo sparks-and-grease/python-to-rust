@@ -37,7 +37,8 @@ Both must be public on the free plan:
 1. Add one entry to `repos/repositories.yaml`.
 2. Add a one-line `.github/workflows/label-bot-items.yaml` caller that pins the infra repo's reusable workflow by full commit SHA, never `@main`. It runs under `pull_request_target` with a write token, so a moving ref would let any infra change reach every repo without that repo's review (CISO, 2027-01-01).
 3. Add `.github/CODEOWNERS` (`* @fordjm`). Org defaults cannot supply CODEOWNERS.
-4. Jason plans, merges, and approves the apply.
+4. Link the org board to the repo: `gh project link 1 --owner sparks-and-grease --repo sparks-and-grease/<repo>`. Then add an Auto-add workflow for the repo in the board's Workflows tab. gh-infra doesn't manage project links, and `gh project copy` doesn't carry them over.
+5. Jason plans, merges, and approves the apply.
 
 ## Cutover steps (when adopted)
 
